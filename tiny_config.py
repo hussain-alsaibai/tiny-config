@@ -26,7 +26,7 @@ import sys
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Union
 
-__version__ = "0.4.3"
+__version__ = "0.4.4"
 
 
 # ---------- Config Errors ----------
@@ -50,46 +50,63 @@ __all__ = [
 # Internal helpers
 # ---------------------------------------------------------------------------
 
-_TRUE = {"1", "true", "yes", "on", "y", "t"}
-_FALSE = {"0", "false", "no", "off", "n", "f"}
-
 
 def _coerce(value: str) -> Any:
     """Best-effort string → Python type coercion.
 
     "true" / "false" → bool, "42" → int, "3.14" → float, rest → str.
     Empty strings are preserved as "" (not coerced to None).
+
+    "1" and "0" are **numbers, not booleans**. Typing by content cannot tell
+    `API_KEY=1` (a credential that happens to be one character) from
+    `FEATURE_ON=1` (a flag); only the caller knows, and the caller reads it
+    with `get_bool`/`get_int`, which both accept a numeric string. The words
+    are unambiguous, so they stay booleans.
     """
-    if not isinstance(value, str):
+    if type(value) is not str:
         return value
     s = value.strip()
-    low = s.lower()
-    if low in _TRUE:
+    if s == "":
+        return value
+    # The words first, and only the words: membership in a set literal is
+    # not used here because the two sets would need to be shared global
+    # constants to be cheap, and a shared constant is one more thing that can
+    # disagree with the function that reads it.
+    if s.lower() == "true" or s.lower() == "yes" or s.lower() == "on":
         return True
-    if low in _FALSE:
+    if s.lower() == "false" or s.lower() == "no" or s.lower() == "off":
         return False
-    if re.fullmatch(r"-?\d+", s):
-        try:
-            return int(s)
-        except ValueError:
-            return value
-    if re.fullmatch(r"-?\d+\.\d+(?:[eE][-+]?\d+)?", s) or re.fullmatch(
-        r"-?\d+[eE][-+]?\d+", s
+    if re.fullmatch(r"[+-]?[0-9]+", s) is not None:
+        return int(s, 10)
+    if (
+        re.fullmatch(r"[+-]?[0-9]+\.[0-9]+(?:[eE][-+]?[0-9]+)?", s) is not None
+        or re.fullmatch(r"[+-]?[0-9]+[eE][-+]?[0-9]+", s) is not None
     ):
-        try:
-            return float(s)
-        except ValueError:
-            return value
+        return float(s)
     return value
 
 
-def _set_dotted(d: Dict[str, Any], dotted_key: str, value: Any) -> None:
-    """Set d["a"]["b"]["c"] = value, creating dicts on the way down."""
+def _set_dotted(
+    d: Dict[str, Any], dotted_key: str, value: Any, *, origin: Optional[str] = None
+) -> None:
+    """Set d["a"]["b"]["c"] = value, creating dicts on the way down.
+
+    Unlike `d.get(k, {})`, an existing non-dict intermediate is never
+    replaced: that would drop whatever branch was already stored under the
+    key. `origin` names the source line/variable in the error message.
+    """
     parts = dotted_key.split(".")
+    where = origin or dotted_key
     cur = d
     for p in parts[:-1]:
-        if p not in cur or not isinstance(cur[p], dict):
+        existing = cur.get(p)
+        if existing is None:
             cur[p] = {}
+        elif not isinstance(existing, dict):
+            raise ConfigError(
+                f"{where}: '{p}' would need to be a table, but it is already "
+                f"set to {existing!r} by another entry"
+            )
         cur = cur[p]
     cur[parts[-1]] = value
 
@@ -127,11 +144,13 @@ def _load_ini(path: Path) -> Dict[str, Any]:
     out: Dict[str, Any] = {}
     if cp.defaults():
         for k, v in cp.defaults().items():
-            _set_dotted(out, k, _coerce(v))
+            _set_dotted(out, k, _coerce(v), origin=f"{path}: [DEFAULT] {k}")
     for section in cp.sections():
         out[section] = {}
         for k, v in cp[section].items():
-            out[section][k] = _coerce(v)
+            _set_dotted(
+                out[section], k, _coerce(v), origin=f"{path}: [{section}] {k}"
+            )
     return out
 
 
@@ -147,8 +166,23 @@ def _load_env_file(path: Path) -> Dict[str, Any]:
             key, _, val = line.partition("=")
             key = key.strip().lower()
             val = val.strip().strip('"').strip("'")
-            _set_dotted(out, key, _coerce(val))
+            _set_dotted(out, key, _coerce(val), origin=f"{path}: {key.strip()}")
     return out
+
+
+def _check_env_parts(key: str, parts: List[str]) -> None:
+    """Reject name components that are not names.
+
+    `str.isidentifier()` says yes to `_` for every component of `my__app`, so a
+    separator run leaves components that pass and are not names. Reject those
+    explicitly instead of writing a key nothing can read back.
+    """
+    for p in parts:
+        if not p.isidentifier() or p.strip("_") == "":
+            raise ConfigError(
+                f"environment variable {key!r} would produce the key {p!r}, "
+                f"which is not a name (separator used: '__')"
+            )
 
 
 def _load_yaml(path: Path) -> Dict[str, Any]:
@@ -306,22 +340,131 @@ def from_env(prefix: str = "", separator: str = "__") -> Dict[str, Any]:
     """Read env vars and turn them into a nested dict.
 
     MYAPP_DB__HOST=localhost → {"db": {"host": "localhost"}}
+
+    `prefix` is matched at a word boundary: MYAPP does not read MYAPP2_DB__HOST,
+    and one trailing separator in the prefix is consumed, so MYAPP_ and MYAPP
+    read the same variables.
     """
-    out: Dict[str, Any] = {}
-    plen = len(prefix)
-    for key, val in os.environ.items():
-        if prefix and not key.startswith(prefix):
+    # Resolve the whole environment into (key, parts, value) first. os.environ
+    # has no fixed order, so every decision below -- which name wins a
+    # collision, whether a leaf or a branch owns a subtree -- is made on the
+    # sorted set, not on the order the variables happened to be created in.
+    entries: List[tuple] = []
+    for key in sorted(os.environ):
+        parts = _env_key_parts(key, prefix, separator)
+        # Not ours: a different namespace (COLTEST2_*), or nothing after the
+        # prefix (COLTEST__). Filtering must come before validation, or a
+        # neighbour's variable is reported as a malformed one of ours.
+        if parts is None:
             continue
-        body = key[plen:] if prefix else key
-        body = body.lstrip("_")  # MYAPP__DB__HOST → db__host
-        parts = [p.lower() for p in body.split(separator) if p]
         if not parts:
+            # Ours, but it names nothing: MYAPP__ or MYAPP_ with a value.
+            # Dropping this silently is how `DB__=localhost` used to keep a
+            # value that no key could ever retrieve. Name it instead.
+            if os.environ[key].strip() != "":
+                raise ConfigError(
+                    f"{key!r} has a value but names no configuration key "
+                    f"(nothing follows the prefix {prefix!r}); "
+                    f"write {key}{separator}NAME__FIELD=... to set one"
+                )
             continue
+        _check_env_parts(key, parts)
+        entries.append((key, parts, os.environ[key]))
+
+    # Case-insensitive collision: two variables, one key. Keep neither.
+    by_path: Dict[str, str] = {}
+    for key, parts, _ in entries:
+        flat = ".".join(parts)
+        prior = by_path.get(flat)
+        if prior is not None and prior != key:
+            raise ConfigError(
+                f"environment variables {prior!r} and {key!r} both set "
+                f"{flat!r} (names are matched case-insensitively)"
+            )
+        # A shorter path that is also a prefix of a longer one means the
+        # longer one needs a table where the shorter one has a value.
+        by_path[flat] = key
+
+    # A shorter path that is a prefix of a longer one is named explicitly:
+    # whichever order they are applied in, one of the two values is lost.
+    leaf_paths = sorted(p for p in by_path if "." not in p)
+    for flat, owner in sorted(by_path.items()):
+        node = flat
+        while "." in node:
+            node = node.rsplit(".", 1)[0]
+            if node in leaf_paths:
+                raise ConfigError(
+                    f"{by_path[node]!r} sets '{node}' as a value, but "
+                    f"{owner!r} needs it to be a table"
+                )
+
+    out: Dict[str, Any] = {}
+    for key, parts, raw in sorted(entries, key=lambda e: e[1]):
         d = out
         for p in parts[:-1]:
-            d = d.setdefault(p, {})
-        d[parts[-1]] = _coerce(val)
+            nxt = d.get(p)
+            if nxt is None:
+                nxt = d[p] = {}
+            elif not isinstance(nxt, dict):
+                # A nested variable and a top-level one can still meet here
+                # when their names differ only by nesting depth and neither
+                # is a dotted path of the other (e.g. a user SEPARATOR).
+                raise ConfigError(
+                    f"{key!r} needs '{p}' to be a table, but it is already "
+                    f"set to {nxt!r}"
+                )
+            d = nxt
+        d[parts[-1]] = _coerce(raw)
     return out
+
+
+def _env_key_parts(
+    key: str, prefix: str, separator: str
+) -> Optional[List[str]]:
+    """Split one env var name into key components, or None if it is not ours.
+
+    [] means "ours, but it names nothing" (MYAPP__ with no key after it).
+    """
+    if not prefix:
+        body = key
+    else:
+        # Callers write the prefix both ways. MYAPP_ and MYAPP name the same
+        # application, so the trailing separator (or a lone trailing "_") is
+        # dropped from the prefix itself; what remains is the boundary.
+        if prefix[-len(separator):] == separator:
+            prefix = prefix[: -len(separator)]
+        elif prefix[-1:] == "_":
+            prefix = prefix[:-1]
+        # MYAPP owns MYAPP itself and MYAPP_*; it does not own MYAPP2_*.
+        # The prefix is compared as a slice rather than with str.startswith:
+        # the boundary question is "does this name begin with exactly these
+        # characters", and `key[:n] == prefix` states that directly, with no
+        # dependence on how the runtime implements the search. The two
+        # boundaries are tried longest-first so MYAPP_ strips before MYAPP.
+        if key[: len(prefix)] != prefix:
+            return None
+        body = key[len(prefix):]
+        if body == "" or body == "_" or body == separator:
+            # The whole variable is the prefix (with or without the trailing
+            # separator): it names no key of its own.
+            return []
+        # What follows the prefix must be the separator that introduces a key.
+        # COLTEST2_DB__HOST follows COLTEST and then a digit: that is a
+        # different application, not a key named "2_db".
+        if body[: len(separator)] == separator:
+            body = body[len(separator):]
+        elif body[:1] == "_":
+            body = body[1:]
+        else:
+            return None
+    body = body.lstrip("_")  # MYAPP__DB__HOST → db__host
+    # A trailing separator leaves an empty field: MYAPP_DB__ names no field
+    # of db, so the value has nowhere to land. Reported as a trailing
+    # separator rather than quietly truncated, because "db" as a leaf is a
+    # different config shape from "db.host" and the caller did not ask for it.
+    if body[len(body) - len(separator):] == separator:
+        return [body[:-len(separator)].strip().lower(), ""]
+    return [p.strip().lower() for p in body.split(separator) if p.strip()]
 
 
 def get(cfg: Mapping[str, Any], key: str, default: Any = None) -> Any:

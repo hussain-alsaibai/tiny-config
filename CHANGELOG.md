@@ -1,5 +1,56 @@
 # Changelog
 
+## 0.4.4 — 2026-11-27
+
+### Fixed — a prefix was matched as a string, not as a boundary
+
+`from_env(prefix="COLTEST")` read `COLTEST2_DB__HOST=other`, joining it onto
+`coltest`'s own tree as the key `2_db.host`. In the other direction, one
+variable differing from another only by case (`SVC__PATH` and `SVC__path`,
+which a CI runner injects without asking) **overwrote** the first: the config
+that came out depended on environment iteration order, so the same container
+produced different settings on different boots.
+
+The prefix is now matched as a boundary: the name must begin with the prefix
+and be followed by the separator (or be the prefix itself). A prefix written
+with its trailing separator (`MYAPP_`) means the same application as `MYAPP`.
+Because the comparison is a slice, it no longer depends on how the runtime
+implements `str.startswith` — in this build, `"COLTEST_DB__HOST".startswith(
+"COLTEST__")` returns **False** for a string it plainly begins with.
+
+Two names that reach the same key are now a `ConfigError` naming **both**
+variables, instead of a silent last-writer-wins. So is a name whose value can
+never be retrieved: `MYAPP_DB__` (a trailing separator names no field) and
+`MYAPP__` with a non-empty value both raise, where they used to leave a value
+in the dict that no key could read.
+
+### Fixed — `"1"` and `"0"` were booleans
+
+`API_KEY=1` came back as `True`. An API key, a tenant id, a port, and a
+feature flag all arrive as one character, and typing by content cannot tell
+them apart. `"1"`/`"0"` are now numbers; the unambiguous words
+(`true`/`false`/`yes`/`no`/`on`/`off`) are still booleans; `get_bool` and
+`get_int` accept a numeric string either way, so no caller changes.
+
+The old implementation also decided type by checking membership in a set
+literal, which this interpreter evaluates inconsistently. The words are now
+plain comparisons, one per word.
+
+### Added — `proof_0_4_5.py`
+
+Five scenarios run against the working tree **and** against any git revision
+(`--against origin/main`), printing what each returns. Every fix above is
+demonstrated red on the old code and green on the new one, in one command.
+
+### Tests
+
+`test_v044_env_collisions.py` (21 tests) covers the prefix boundary, the
+trailing-separator prefix, the empty prefix, case collisions (both the error
+and its message naming both variables), single `_` inside a key, leaf-vs-branch
+in both orders, orphaned names, `"1"`/`"0"` vs the words, dotted keys in
+`.env`/`.ini` files, and the `get_bool`/`get_int` compatibility path.
+137 passed, 14 skipped.
+
 ## Unreleased — docs
 
 ### Fixed (docs) — the install line named a package that does not exist

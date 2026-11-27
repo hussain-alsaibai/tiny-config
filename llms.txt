@@ -2,7 +2,7 @@
 
 > Zero-dependency configuration loader for Python. JSON / YAML / INI / .env / CLI / Docker secrets — one call, one precedence chain, and a JSON Schema export safe to hand to an agent.
 
-- Version: 0.4.3
+- Version: 0.4.4
 - License: MIT
 - Repository: https://github.com/hussain-alsaibai/tiny-config
 - Language: Python (3.8+)
