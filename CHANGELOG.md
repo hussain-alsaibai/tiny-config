@@ -14,9 +14,18 @@ produced different settings on different boots.
 The prefix is now matched as a boundary: the name must begin with the prefix
 and be followed by the separator (or be the prefix itself). A prefix written
 with its trailing separator (`MYAPP_`) means the same application as `MYAPP`.
-Because the comparison is a slice, it no longer depends on how the runtime
-implements `str.startswith` — in this build, `"COLTEST_DB__HOST".startswith(
-"COLTEST__")` returns **False** for a string it plainly begins with.
+
+`COLTEST2_DB__HOST` is the variable that used to leak in, and it did so because
+the old check asked `key.startswith(prefix)` and never looked at the character
+*after* the prefix. The fix is that look, not a different spelling of it: the
+code compares `key[:len(prefix)] == prefix` and then requires the next
+characters to be the separator, so `COLTEST2_...` stops at the boundary it
+should never have crossed. An earlier draft of this entry blamed the runtime's
+`str.startswith` for returning `False` on `"COLTEST_DB__HOST".startswith(
+"COLTEST__")`. That claim is wrong and was removed: the string's ninth
+character is `D`, so `False` is the correct answer and the slice agrees. The
+slice spelling is kept because a stated prefix-length comparison is easier to
+read than a search, not because the search was broken.
 
 Two names that reach the same key are now a `ConfigError` naming **both**
 variables, instead of a silent last-writer-wins. So is a name whose value can

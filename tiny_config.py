@@ -436,11 +436,14 @@ def _env_key_parts(
         elif prefix[-1:] == "_":
             prefix = prefix[:-1]
         # MYAPP owns MYAPP itself and MYAPP_*; it does not own MYAPP2_*.
-        # The prefix is compared as a slice rather than with str.startswith:
-        # the boundary question is "does this name begin with exactly these
-        # characters", and `key[:n] == prefix` states that directly, with no
-        # dependence on how the runtime implements the search. The two
-        # boundaries are tried longest-first so MYAPP_ strips before MYAPP.
+        # The prefix is compared as a slice rather than with str.startswith.
+        # Not because startswith is unreliable -- it answers this question
+        # correctly -- but because the boundary test is really two questions
+        # and the slice keeps both on the page: these exact characters, then
+        # the separator. The old code asked only the first and let
+        # COLTEST2_DB__HOST in as the key "2_db".
+        # The two boundaries are tried longest-first so MYAPP_ strips
+        # before MYAPP.
         if key[: len(prefix)] != prefix:
             return None
         body = key[len(prefix):]
