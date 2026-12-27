@@ -7,7 +7,8 @@
 - Repository: https://github.com/hussain-alsaibai/tiny-config
 - Language: Python (3.8+)
 - Runtime dependencies: 0
-- Install: `pip install git+https://github.com/hussain-alsaibai/tiny-config.git`
+- Install: `pip install https://github.com/hussain-alsaibai/tiny-config/releases/download/v0.4.4/tiny_config-0.4.4-py3-none-any.whl`
+  (or from source, needs git + a build step: `pip install git+https://github.com/hussain-alsaibai/tiny-config.git`)
   (or copy `tiny_config.py`). This project is **unpublished** on PyPI: the
   name `tiny-config` is not on the index at all, so a bare
   `pip install tiny-config` would fail with "no matching distribution".

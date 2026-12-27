@@ -11,7 +11,9 @@
 
 ```bash
 # From GitHub (recommended -- not yet on PyPI)
-pip install git+https://github.com/hussain-alsaibai/tiny-config.git
+pip install https://github.com/hussain-alsaibai/tiny-config/releases/download/v0.4.4/tiny_config-0.4.4-py3-none-any.whl
+# or, from source (needs git + a build step):
+# pip install git+https://github.com/hussain-alsaibai/tiny-config.git
 ```
 
 Or copy `tiny_config.py` into your project — one file, zero dependencies.
