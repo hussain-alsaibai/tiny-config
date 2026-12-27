@@ -72,7 +72,7 @@ module-level `get_*` functions all along.
 - `to_dict(cfg)` / `to_json(cfg)`
 - `to_json_schema(cfg)` — JSON Schema 2020-12 document describing the merged shape
 - `mask_secrets(cfg, keys=...)` — redact credentials before logging or pasting
-- `validate(cfg, schema)` — delegate to `tiny_validator`
+- `validate(cfg, schema)` — validate a config dict against a **flat dotted-key schema** of your own, using Python types (`{"db.port": {"type": int, "required": True}}`). It is self-contained: it does **not** import or delegate to `tiny_validator`, and it has no dependency on it. Returns a list of error dicts (`[{"key": ..., "message": ...}]`); empty means valid.
 
 ## Code example
 
