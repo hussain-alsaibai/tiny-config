@@ -21,15 +21,16 @@ jobs:
       # SHA rather than a branch so the build cannot drift.
       - name: Install tiny-validator
         run: pip install "git+https://github.com/hussain-alsaibai/tiny-validator.git@432f142a4318b246c06e1f7e98c0fa85c3aeb868"
-      # Every test file must be named here. test_v042_secret_heuristic.py
-      # was written for 0.4.2 and left off this line, so the 9 tests that
-      # justify the masking fix never ran in CI.
-      - run: >
-          python -m pytest
-          test_tiny_config.py
-          test_v040_serialization.py
-          test_v042_secret_heuristic.py
-          test_llms_drift.py
-          test_version_consistency.py
-          test_typed.py
-          -v
+      # Collect by pattern, not by filename. The old step listed every
+      # file, and four test files were written, run, and then not added to
+      # that list -- so they passed locally while CI never saw them:
+      # test_changelog_order.py, test_install_claim.py,
+      # test_release_artifact.py and test_v044_env_collisions.py. That is
+      # 30 tests that guarded real regressions (CHANGELOG ordering, the
+      # documented install line pointing at an artifact that exists, and
+      # dotted keys colliding with nested config paths) and none of them
+      # ran in CI.
+      #
+      # A file whose name starts with `test_` now runs without another
+      # edit. To exclude one, use `--ignore=test_x.py` and say why here.
+      - run: python -m pytest -v
